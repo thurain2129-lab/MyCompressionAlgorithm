@@ -1,4 +1,3 @@
-package com.example.kotlinconsole
 
 import java.math.BigInteger
 
@@ -8,19 +7,25 @@ fun toBinary(
 ): String {
     val binary = value.toString(2)
 
-    return if (binary.length < minWidth) {
-        binary.padStart(minWidth, '0')
-    } else {
-        binary
-    }
+    return binary.padStart(
+        maxOf(binary.length, minWidth),
+        '0'
+    )
+}
+
+fun bitLength(value: BigInteger): Int {
+    return value.bitLength()
 }
 
 fun runCompressionTest(inputData: ByteArray) {
 
     println("================================")
-    println("Original Data")
+    println("ORIGINAL DATA")
     println("================================")
-    println(inputData.joinToString { (it.toInt() and 0xFF).toString() })
+
+    println(inputData.joinToString {
+            (it.toInt() and 0xFF).toString()
+    })
 
     // Step 1: Remove leading zero bytes
     var zeroCount = 0
@@ -45,20 +50,23 @@ fun runCompressionTest(inputData: ByteArray) {
         return
     }
 
-    // Step 2: Convert active bytes to BigInteger
-    var currentNumber = BigInteger(1, activeBytes)
+    // Step 2: Convert bytes to BigInteger
+    val originalNumber = BigInteger(1, activeBytes)
 
+    var currentNumber = originalNumber
     var currentByteCount = activeBytes.size
+
+    val remainders = ArrayList<BigInteger>()
+    val divisors = ArrayList<BigInteger>()
+
     var loopCount = 0
 
-    println("\n================================")
-    println("Initial Number")
-    println("================================")
-    println("Decimal: $currentNumber")
-    println("Binary : ${toBinary(currentNumber, currentByteCount * 8)}")
+    println("\nInitial Number: $currentNumber")
+    println("Initial Binary: ${toBinary(currentNumber)}")
+    println("Initial Bits: ${bitLength(currentNumber)}")
 
-    // Step 3: Loop
-    while (loopCount < 20) {
+    // Step 3: Repeated division
+    while (currentNumber > BigInteger.ZERO && loopCount < 100) {
 
         loopCount++
 
@@ -67,11 +75,10 @@ fun runCompressionTest(inputData: ByteArray) {
         println("================================")
 
         val startNumber = currentNumber
+        val startBits = bitLength(startNumber)
 
-        // Active working bit count
+        // Calculate active bit width
         val bitCount = currentByteCount * 8
-
-        // Half bit count
         val halfBitCount = bitCount / 2
 
         // M = 2^H - 1
@@ -79,50 +86,96 @@ fun runCompressionTest(inputData: ByteArray) {
         .shiftLeft(halfBitCount)
         .subtract(BigInteger.ONE)
 
-        println("Start Number : $startNumber")
-        println("Start Binary : ${toBinary(startNumber, bitCount)}")
-
-        println("B = $bitCount")
-        println("H = $halfBitCount")
-        println("M = $m")
-        println("M Binary = ${toBinary(m, halfBitCount)}")
-
         // Divide
         val result = startNumber.divideAndRemainder(m)
 
         val quotient = result[0]
         val remainder = result[1]
 
-        println("\nQuotient  : $quotient")
-        println("Q Binary  : ${toBinary(quotient)}")
+        println("Start Number : $startNumber")
+        println("Start Bits   : $startBits")
+        println("B            : $bitCount")
+        println("H            : $halfBitCount")
+        println("M            : $m")
 
-        println("Remainder : $remainder")
-        println("R Binary  : ${toBinary(remainder, halfBitCount)}")
+        println("\nQuotient     : $quotient")
+        println("Q Binary     : ${toBinary(quotient)}")
+        println("Q Bits       : ${bitLength(quotient)}")
 
-        // Combine Quotient + Remainder
-        val combined = quotient
-        .shiftLeft(halfBitCount)
-        .or(remainder)
+        println("\nRemainder    : $remainder")
+        println("R Binary     : ${toBinary(remainder)}")
+        println("R Bits       : ${bitLength(remainder)}")
 
-        println("\nEnd Number : $combined")
-        println("End Binary : ${toBinary(combined)}")
+        // Save remainder and divisor
+        remainders.add(remainder)
+        divisors.add(m)
 
-        // Check whether the number actually became smaller
-        if (combined.bitLength() >= startNumber.bitLength()) {
-            println("\nSTOP: No further bit-length reduction.")
+        println("\nSaved Remainder Count: ${remainders.size}")
+
+        // Quotient becomes next input
+        currentNumber = quotient
+
+        if (quotient == BigInteger.ZERO) {
+            println("\nQuotient is zero. Loop finished.")
             break
         }
 
-        // Prepare next loop
-        currentNumber = combined
-        currentByteCount = (combined.bitLength() + 7) / 8
+        // Update active byte count
+        currentByteCount = (quotient.bitLength() + 7) / 8
 
+        println("\nNext Input: $currentNumber")
         println("Next Active Bytes: $currentByteCount")
+
+        // Stop if division cannot reduce the number
+        if (quotient >= startNumber) {
+            println("\nSTOP: Quotient did not decrease.")
+            break
+        }
     }
 
+    // Step 4: Reconstruct original number
     println("\n================================")
-    println("TEST FINISHED")
+    println("DECODE TEST")
     println("================================")
+
+    var decodedNumber = BigInteger.ZERO
+
+    for (i in remainders.indices.reversed()) {
+
+        decodedNumber = decodedNumber
+        .multiply(divisors[i])
+        .add(remainders[i])
+
+        println("Decode Step ${i + 1}: $decodedNumber")
+    }
+
+    println("\nOriginal Number: $originalNumber")
+    println("Decoded Number : $decodedNumber")
+    println("Match          : ${originalNumber == decodedNumber}")
+
+    // Step 5: Estimate storage
+    val quotientBits = if (currentNumber == BigInteger.ZERO) {
+        0
+    } else {
+        currentNumber.bitLength()
+    }
+
+    val remainderBits = remainders.sumOf {
+        it.bitLength()
+    }
+
+    val totalBits = quotientBits + remainderBits
+
+    println("\n================================")
+    println("BIT SUMMARY")
+    println("================================")
+
+    println("Final Quotient Bits : $quotientBits")
+    println("Remainder Bits      : $remainderBits")
+    println("Total Data Bits     : $totalBits")
+    println("Original Data Bits  : ${activeBytes.size * 8}")
+
+    println("Saved Bits          : ${(activeBytes.size * 8) - totalBits}")
 }
 
 fun main() {
@@ -134,13 +187,4 @@ fun main() {
 
     runCompressionTest(inputData)
 }
-
-// Quotient  : 2580
-// Q Binary  : 1010 0001 0100 → 1,4,1,2
-// Remainder : 10300
-// R Binary  : 0010 1000 0011 1100 → 1,5,-3,2
-
-// Quotient  : 2130706432
-// Q Binary  : 111 1111 0000 0000 0000 0000 0000 0000 → -6,24
-// Remainder : 2299 7970 32
-// R Binary  : 1000 1001 0001 0100 0001 1110 0010 1000 → 3,2,3,1,5,-3,3,1,3
+// 10300,30,10 →10 1000 0011 1100,1 1110,1010
