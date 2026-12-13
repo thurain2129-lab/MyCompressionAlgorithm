@@ -181,10 +181,10 @@ fun runCompressionTest(inputData: ByteArray) {
 fun main() {
 
     val inputData = byteArrayOf(
-        0, 0, 0, 0,
-        10, 20, 30, 40
+        -128, 0, 0, 0,
+        127, 127, -127, 127
     )
 
     runCompressionTest(inputData)
 }
-// 10300,30,10 →10 1000 0011 1100,1 1110,1010
+// 10300,30,10 →10 1000 0011 1100{ 5(101), 1(1), 1(1)},1 1110,1010
