@@ -12,12 +12,12 @@ data class BitNoteNumber(
 ) {
     // H ကို B ကနေ ပြန်တွက်နိုင်တယ်
     val h: Int
-        get() = sourceBitWidth / 2
+    get() = sourceBitWidth / 2
 
     // M = 2^H - 1
     val divisor: BigInteger
-        get() = BigInteger.ONE.shiftLeft(h)
-            .subtract(BigInteger.ONE)
+    get() = BigInteger.ONE.shiftLeft(h)
+    .subtract(BigInteger.ONE)
 }
 
 // ======================================
@@ -67,7 +67,7 @@ fun step0(inputData: ByteArray): Step0Result {
 
     for (value in activeValues) {
         number = number.shiftLeft(8)
-            .or(BigInteger.valueOf(value.toLong()))
+        .or(BigInteger.valueOf(value.toLong()))
     }
 
     return Step0Result(
@@ -106,7 +106,7 @@ fun encode(inputData: ByteArray): CompressionResult {
         if (H < 1) break
 
         val M = BigInteger.ONE.shiftLeft(H)
-            .subtract(BigInteger.ONE)
+        .subtract(BigInteger.ONE)
 
         if (M <= BigInteger.ONE) break
 
@@ -187,17 +187,17 @@ fun decode(result: CompressionResult): ByteArray {
         val H = note.h
 
         val M = BigInteger.ONE.shiftLeft(H)
-            .subtract(BigInteger.ONE)
+        .subtract(BigInteger.ONE)
 
         // N = Q * M + R
         currentNumber = currentNumber
-            .multiply(M)
-            .add(note.remainder)
+        .multiply(M)
+        .add(note.remainder)
     }
 
     // Convert reconstructed number to active values
     val activeCount =
-        result.inputCount - result.leadingZeroCount
+    result.inputCount - result.leadingZeroCount
 
     val activeValues = MutableList(activeCount) { 0 }
 
@@ -206,8 +206,8 @@ fun decode(result: CompressionResult): ByteArray {
     for (i in activeCount - 1 downTo 0) {
 
         activeValues[i] = temp
-            .and(BigInteger.valueOf(255))
-            .toInt()
+        .and(BigInteger.valueOf(255))
+        .toInt()
 
         temp = temp.shiftRight(8)
     }
@@ -296,8 +296,8 @@ fun runCompressionTest(inputData: ByteArray) {
 fun main() {
 
     val inputData = byteArrayOf(
-        -128, 0, 0, 0,
-        127, 127, -127, 127
+        127, 1, 127, 127,
+        127, 64, 127, 120
     )
 
     runCompressionTest(inputData)
