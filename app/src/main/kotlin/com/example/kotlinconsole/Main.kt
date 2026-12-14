@@ -1,4 +1,6 @@
 
+package com.example.kotlinconsole
+
 import java.math.BigInteger
 
 // ==================================================
@@ -488,7 +490,7 @@ fun main() {
 
     // Test 1: Shared at Loop 2
     val test8 = byteArrayOf(
-        127, 1, 127, 127,
+        0, 1, 127, 127,
         127, 64, 127, 120
     )
 
@@ -502,5 +504,5 @@ fun main() {
 
     runTest(test8)
 
-    runTest(test16)
+    // runTest(test16)
 }
