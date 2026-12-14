@@ -80,8 +80,8 @@ fun step0(input: ByteArray): Pair<BigInteger, Int> {
     }
 
     val leadingZeroCount = positiveBytes
-        .takeWhile { it == 0 }
-        .size
+    .takeWhile { it == 0 }
+    .size
 
     val activeBytes = positiveBytes.drop(leadingZeroCount)
 
@@ -90,8 +90,8 @@ fun step0(input: ByteArray): Pair<BigInteger, Int> {
     for (value in activeBytes) {
 
         number = number
-            .shiftLeft(8)
-            .or(BigInteger.valueOf(value.toLong()))
+        .shiftLeft(8)
+        .or(BigInteger.valueOf(value.toLong()))
     }
 
     println("\n========== STEP 0 ==========")
@@ -354,8 +354,8 @@ fun decode(data: EncodedData): ByteArray {
 
             // N = Q * M + R
             currentNumber = currentNumber
-                .multiply(m)
-                .add(r)
+            .multiply(m)
+            .add(r)
 
             printNumber(
                 "Reconstructed N",
@@ -393,8 +393,8 @@ fun decode(data: EncodedData): ByteArray {
             printNumber("R", r, h)
 
             currentNumber = currentNumber
-                .multiply(m)
-                .add(r)
+            .multiply(m)
+            .add(r)
 
             printNumber(
                 "Reconstructed N",
@@ -410,23 +410,23 @@ fun decode(data: EncodedData): ByteArray {
     println("\n========== RESTORE BYTES ==========")
 
     val activeByteCount =
-        data.originalByteCount - data.leadingZeroCount
+    data.originalByteCount - data.leadingZeroCount
 
     require(currentNumber.bitLength() <= activeByteCount * 8) {
         "Decoded number exceeds original byte size."
     }
 
     val positiveBytes =
-        MutableList(data.originalByteCount) { 0 }
+    MutableList(data.originalByteCount) { 0 }
 
     for (index in 0 until activeByteCount) {
 
         val shift = (activeByteCount - 1 - index) * 8
 
         val value = currentNumber
-            .shiftRight(shift)
-            .and(BYTE_MASK)
-            .toInt()
+        .shiftRight(shift)
+        .and(BYTE_MASK)
+        .toInt()
 
         positiveBytes[data.leadingZeroCount + index] = value
     }
