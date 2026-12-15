@@ -1,35 +1,258 @@
-
 package com.example.kotlinconsole
 
 import java.math.BigInteger
 
 // ==================================================
-// DATA STRUCTURE
+// ENCODED DATA
 // ==================================================
 
 data class EncodedData(
-    val originalByteCount: Int,
-    val leadingZeroCount: Int,
+    val bitWidth: Int,
     val remainders: List<BigInteger>,
-    val isShared: Boolean,
-    val terminalQ: BigInteger?
+    // 0 means Shared; 1..6 means Normal with Q = code - 1.
+    val terminalQ: BigInteger
 )
 
-// ==================================================
-// CONSTANTS
-// ==================================================
-
-val ZERO = BigInteger.ZERO
-val ONE = BigInteger.ONE
-val BYTE_MASK = BigInteger.valueOf(255)
+private val BIG_ZERO: BigInteger = BigInteger.ZERO
+private val BIG_ONE: BigInteger = BigInteger.ONE
 
 // ==================================================
-// BINARY DISPLAY
+// VALIDATION AND H SCHEDULE
 // ==================================================
 
-fun toBinary(value: BigInteger, width: Int = 0): String {
+private fun validateBitWidth(bitWidth: Int) {
+    require(bitWidth in 1..8) {
+        "bitWidth must be between 1 and 8."
+    }
+}
+
+private fun createHSchedule(bitWidth: Int, originalLength: Int): List<Int> {
+    validateBitWidth(bitWidth)
+    require(originalLength > 0) {
+        "originalLength must be greater than zero."
+    }
+
+    val totalBits = bitWidth.toLong() * originalLength.toLong()
+    require(totalBits <= Int.MAX_VALUE.toLong()) {
+        "The requested input is too large for this H schedule."
+    }
+
+    var h = (totalBits / 2).toInt()
+    require(h >= 2) {
+        "The input is too small to create an H schedule."
+    }
+
+    val schedule = mutableListOf<Int>()
+    while (h >= 2) {
+        schedule.add(h)
+        h /= 2
+    }
+    return schedule
+}
+
+/** Returns the number of bits needed for the terminal code for this schedule. */
+fun terminalQBitWidth(bitWidth: Int, originalLength: Int): Int {
+    val schedule = createHSchedule(bitWidth, originalLength)
+    val totalBits = bitWidth.toLong() * originalLength.toLong()
+    var maximumNumber = BIG_ONE.shiftLeft(totalBits.toInt()).subtract(BIG_ONE)
+
+    for (h in schedule) {
+        val divisor = BIG_ONE.shiftLeft(h).subtract(BIG_ONE)
+        maximumNumber = maximumNumber.divide(divisor)
+    }
+
+    // Code zero is reserved for Shared; Normal Q is stored as Q + 1.
+    return maximumNumber.add(BIG_ONE).bitLength().coerceAtLeast(1)
+}
+
+// ==================================================
+// PREPARE AND ENCODE
+// ==================================================
+
+/** Adds 128 to signed Kotlin bytes, then passes the prepared values to encode. */
+fun prepareForEncode(
+    input: ByteArray,
+    bitWidth: Int,
+    originalLength: Int
+): EncodedData {
+    validateBitWidth(bitWidth)
+    require(originalLength > 0) {
+        "originalLength must be greater than zero."
+    }
+    require(input.size == originalLength) {
+        "originalLength must match input.size."
+    }
+
+    val maximumValue = (1 shl bitWidth) - 1
+    val preparedInput = ByteArray(input.size) { index ->
+        val preparedValue = input[index].toInt() + 128
+        require(preparedValue in 0..maximumValue) {
+            "Prepared value at index $index exceeds bitWidth=$bitWidth."
+        }
+        preparedValue.toByte()
+    }
+
+    return encode(preparedInput, bitWidth, originalLength)
+}
+
+/** Encodes byte patterns that already contain values in the selected bitWidth. */
+fun encode(
+    preparedInput: ByteArray,
+    bitWidth: Int,
+    originalLength: Int
+): EncodedData {
+    val schedule = createHSchedule(bitWidth, originalLength)
+    require(preparedInput.size == originalLength) {
+        "originalLength must match preparedInput.size."
+    }
+
+    val maximumValue = (1 shl bitWidth) - 1
+    val unsignedValues = preparedInput.mapIndexed { index, byte ->
+        val value = byte.toInt() and 0xFF
+        require(value <= maximumValue) {
+            "Prepared value at index $index exceeds bitWidth=$bitWidth."
+        }
+        value
+    }
+
+    // Leading zero values are omitted while constructing the BigInteger.
+    val firstNonZeroIndex = unsignedValues.indexOfFirst { it != 0 }
+    val activeValues = if (firstNonZeroIndex < 0) {
+        emptyList()
+    } else {
+        unsignedValues.drop(firstNonZeroIndex)
+    }
+
+    var currentNumber = BIG_ZERO
+    for (value in activeValues) {
+        currentNumber = currentNumber
+            .shiftLeft(bitWidth)
+            .or(BigInteger.valueOf(value.toLong()))
+    }
+
+    val remainders = mutableListOf<BigInteger>()
+
+    for (h in schedule) {
+        val divisor = BIG_ONE.shiftLeft(h).subtract(BIG_ONE)
+        val (quotient, remainder) = currentNumber.divideAndRemainder(divisor)
+
+        if (quotient == remainder) {
+            // The final stored remainder carries the Shared value.
+            remainders.add(quotient)
+            return EncodedData(
+                bitWidth = bitWidth,
+                remainders = remainders,
+                terminalQ = BIG_ZERO
+            )
+        }
+
+        remainders.add(remainder)
+        currentNumber = quotient
+    }
+
+    // Store Normal Q as Q + 1; zero is reserved for Shared.
+    return EncodedData(
+        bitWidth = bitWidth,
+        remainders = remainders,
+        terminalQ = currentNumber.add(BIG_ONE)
+    )
+}
+
+// ==================================================
+// DECODE AND RESTORE ORIGINAL BYTES
+// ==================================================
+
+/** Decodes EncodedData into the prepared byte values (0..255 bit patterns). */
+fun decode(data: EncodedData, originalLength: Int): ByteArray {
+    val schedule = createHSchedule(data.bitWidth, originalLength)
+    require(data.terminalQ.signum() >= 0) {
+        "terminalQ code must not be negative."
+    }
+    val maximumTerminalCode = BIG_ONE.shiftLeft(
+        terminalQBitWidth(data.bitWidth, originalLength)
+    ).subtract(BIG_ONE)
+    require(data.terminalQ <= maximumTerminalCode) {
+        "terminalQ code exceeds the width allowed by this H schedule."
+    }
+    require(data.remainders.size in 1..schedule.size) {
+        "The number of remainders does not match the H schedule."
+    }
+
+    for (index in data.remainders.indices) {
+        val remainder = data.remainders[index]
+        val h = schedule[index]
+        require(remainder.signum() >= 0 && remainder.bitLength() <= h) {
+            "Remainder at index $index does not fit its $h-bit field."
+        }
+    }
+
+    var currentNumber: BigInteger
+
+    if (data.terminalQ == BIG_ZERO) {
+        // Shared termination: the last remainder is the shared value.
+        val sharedIndex = data.remainders.lastIndex
+        val sharedH = schedule[sharedIndex]
+        currentNumber = data.remainders[sharedIndex].shiftLeft(sharedH)
+
+        for (index in sharedIndex - 1 downTo 0) {
+            val h = schedule[index]
+            val divisor = BIG_ONE.shiftLeft(h).subtract(BIG_ONE)
+            currentNumber = currentNumber
+                .multiply(divisor)
+                .add(data.remainders[index])
+        }
+    } else {
+        require(data.remainders.size == schedule.size) {
+            "Normal termination requires a remainder for every H value."
+        }
+
+        // Normal termination stores Q as Q + 1.
+        currentNumber = data.terminalQ.subtract(BIG_ONE)
+
+        for (index in data.remainders.indices.reversed()) {
+            val h = schedule[index]
+            val divisor = BIG_ONE.shiftLeft(h).subtract(BIG_ONE)
+            currentNumber = currentNumber
+                .multiply(divisor)
+                .add(data.remainders[index])
+        }
+    }
+
+    val totalBits = data.bitWidth.toLong() * originalLength.toLong()
+    require(currentNumber.signum() >= 0 && currentNumber.bitLength().toLong() <= totalBits) {
+        "Decoded number exceeds the declared input width."
+    }
+
+    // Restore exactly originalLength prepared values, including leading zeros.
+    val preparedValues = IntArray(originalLength)
+    val mask = BigInteger.valueOf((1 shl data.bitWidth) - 1L)
+    var remaining = currentNumber
+
+    for (index in originalLength - 1 downTo 0) {
+        preparedValues[index] = remaining.and(mask).toInt()
+        remaining = remaining.shiftRight(data.bitWidth)
+    }
+    require(remaining == BIG_ZERO) {
+        "Decoded number does not fit originalLength and bitWidth."
+    }
+
+    return ByteArray(originalLength) { index -> preparedValues[index].toByte() }
+}
+
+/** Decodes the data and reverses preparation by subtracting 128 per byte. */
+fun prepareForDecode(input: EncodedData, originalLength: Int): ByteArray {
+    val preparedBytes = decode(input, originalLength)
+    return ByteArray(preparedBytes.size) { index ->
+        ((preparedBytes[index].toInt() and 0xFF) - 128).toByte()
+    }
+}
+
+// ==================================================
+// DISPLAY HELPERS
+// ==================================================
+
+private fun toBinary(value: BigInteger, width: Int = 0): String {
     val binary = value.toString(2)
-
     return if (binary.length < width) {
         "0".repeat(width - binary.length) + binary
     } else {
@@ -37,472 +260,70 @@ fun toBinary(value: BigInteger, width: Int = 0): String {
     }
 }
 
-fun printNumber(
-    name: String,
-    value: BigInteger,
-    width: Int = 0
-) {
-    println("$name : $value")
-    println("Binary : ${toBinary(value, width)}")
-    println("BitLength : ${value.bitLength()}")
+private fun encodedPayloadBits(data: EncodedData, originalLength: Int): Long {
+    val schedule = createHSchedule(data.bitWidth, originalLength)
+    val remainderBits = data.remainders.indices.sumOf { schedule[it].toLong() }
+    return remainderBits + terminalQBitWidth(data.bitWidth, originalLength)
 }
 
-// ==================================================
-// FIXED H SCHEDULE
-// ==================================================
-
-fun createHSchedule(byteCount: Int): List<Int> {
-
-    require(byteCount > 0) {
-        "ByteArray must not be empty."
-    }
-
-    var h = (byteCount * 8) / 2
-
-    val schedule = mutableListOf<Int>()
-
-    while (h >= 2) {
-        schedule.add(h)
-        h /= 2
-    }
-
-    return schedule
-}
-
-// ==================================================
-// STEP 0
-// Signed Byte -> Positive Byte
-// -128..127 -> 0..255
-// ==================================================
-
-fun step0(input: ByteArray): Pair<BigInteger, Int> {
-
-    val positiveBytes = input.map {
-        it.toInt() + 128
-    }
-
-    val leadingZeroCount = positiveBytes
-    .takeWhile { it == 0 }
-    .size
-
-    val activeBytes = positiveBytes.drop(leadingZeroCount)
-
-    var number = ZERO
-
-    for (value in activeBytes) {
-
-        number = number
-        .shiftLeft(8)
-        .or(BigInteger.valueOf(value.toLong()))
-    }
-
-    println("\n========== STEP 0 ==========")
-
-    println("Original Bytes : ${input.toList()}")
-    println("Positive Bytes : $positiveBytes")
-    println("Leading Zeros  : $leadingZeroCount")
-    println("Active Bytes   : $activeBytes")
-
-    printNumber(
-        "Initial Number",
-        number,
-        activeBytes.size * 8
-    )
-
-    return Pair(number, leadingZeroCount)
-}
-
-// ==================================================
-// ENCODER
-// ==================================================
-
-fun encode(input: ByteArray): EncodedData {
-
-    val step0Result = step0(input)
-
-    var currentNumber = step0Result.first
-
-    val leadingZeroCount = step0Result.second
-
-    val schedule = createHSchedule(input.size)
-
-    val remainders = mutableListOf<BigInteger>()
-
-    var isShared = false
-    var terminalQ: BigInteger? = null
-
-    println("\n========== FIXED H SCHEDULE ==========")
-
-    println("Input Bytes : ${input.size}")
-    println("Input Bits  : ${input.size * 8}")
-    println("H Schedule  : $schedule")
-
-    // ----------------------------------------------
-    // LOOP
-    // ----------------------------------------------
-
-    for (index in schedule.indices) {
-
-        val loopNumber = index + 1
-        val h = schedule[index]
-
-        val m = ONE.shiftLeft(h).subtract(ONE)
-
-        println("\n========== LOOP $loopNumber ==========")
-
-        printNumber("Input N", currentNumber)
-
-        println("H : $h")
-
-        printNumber("M = 2^H - 1", m, h)
-
-        // N = Q * M + R
-        val division = currentNumber.divideAndRemainder(m)
-
-        val q = division[0]
-        val r = division[1]
-
-        printNumber("Q", q)
-        printNumber("R", r, h)
-
-        // ------------------------------------------
-        // SHARED DETECTION
-        // ------------------------------------------
-
-        if (q == r) {
-
-            println("\n*** SHARED DETECTED ***")
-
-            println("Q == R")
-
-            printNumber("Shared Value", q, h)
-
-            println("Stop at Loop $loopNumber")
-
-            // Store Shared only once.
-            remainders.add(q)
-
-            isShared = true
-
-            break
-        }
-
-        // ------------------------------------------
-        // NORMAL REMAINDER
-        // ------------------------------------------
-
-        println("Store R$loopNumber")
-
-        remainders.add(r)
-
-        currentNumber = q
-    }
-
-    // ----------------------------------------------
-    // NORMAL TERMINAL
-    // ----------------------------------------------
-
-    if (!isShared) {
-
-        terminalQ = currentNumber
-
-        println("\n========== NORMAL TERMINAL ==========")
-
-        printNumber("Terminal Q", currentNumber)
-    }
-
-    return EncodedData(
-        originalByteCount = input.size,
-        leadingZeroCount = leadingZeroCount,
-        remainders = remainders,
-        isShared = isShared,
-        terminalQ = terminalQ
-    )
-}
-
-// ==================================================
-// ENCODED FORMAT DISPLAY
-// ==================================================
-
-fun calculatePayloadBits(data: EncodedData): Int {
-
-    val schedule = createHSchedule(data.originalByteCount)
-
-    var totalBits = 0
-
-    // R Fields
-    for (index in data.remainders.indices) {
-        totalBits += schedule[index]
-    }
-
-    // Normal format requires Terminal Q.
-    if (!data.isShared) {
-        totalBits += data.terminalQ?.bitLength() ?: 0
-    }
-
-    return totalBits
-}
-
-fun printEncodedFormat(data: EncodedData) {
-
-    val schedule = createHSchedule(data.originalByteCount)
-
-    println("\n========== ENCODED FORMAT ==========")
-
-    println(
-        "Remainder Numbers : " +
-        data.remainders.joinToString(", ")
-    )
-
-    for (index in data.remainders.indices) {
-
-        val h = schedule[index]
-        val value = data.remainders[index]
-
-        val label = if (
-            data.isShared &&
-            index == data.remainders.lastIndex
-        ) {
+private fun printEncodedData(data: EncodedData, originalLength: Int) {
+    val schedule = createHSchedule(data.bitWidth, originalLength)
+    println("Encoded data:")
+
+    data.remainders.forEachIndexed { index, remainder ->
+        val label = if (data.terminalQ == BIG_ZERO && index == data.remainders.lastIndex) {
             "Shared/R${index + 1}"
         } else {
             "R${index + 1}"
         }
-
-        println(
-            "$label : ${toBinary(value, h)} ($h bits)"
-        )
+        println("$label: ${toBinary(remainder, schedule[index])} (${schedule[index]} bits)")
     }
 
-    if (!data.isShared) {
-
-        val q = data.terminalQ ?: ZERO
-
-        println("\nTerminal Q : $q")
-        println("Binary     : ${toBinary(q)}")
-        println("Bits       : ${q.bitLength()}")
-    }
-
-    println("\nTotal Encoded Bits : ${calculatePayloadBits(data)}")
-
-    println("Original Bits      : ${data.originalByteCount * 8}")
-}
-
-// ==================================================
-// DECODER
-// ==================================================
-
-fun decode(data: EncodedData): ByteArray {
-
-    val schedule = createHSchedule(data.originalByteCount)
-
-    require(data.leadingZeroCount in 0..data.originalByteCount)
-
-    require(data.remainders.size <= schedule.size)
-
-    println("\n========== DECODER ==========")
-
-    var currentNumber: BigInteger
-
-    // ----------------------------------------------
-    // SHARED DECODER
-    // ----------------------------------------------
-
-    if (data.isShared) {
-
-        require(data.remainders.isNotEmpty()) {
-            "Shared Value is missing."
-        }
-
-        val sharedIndex = data.remainders.lastIndex
-
-        val h = schedule[sharedIndex]
-
-        val sharedValue = data.remainders[sharedIndex]
-
-        println("End Type : SHARED")
-
-        println("Shared Loop : ${sharedIndex + 1}")
-
-        printNumber("Shared Value", sharedValue, h)
-
-        // N = Shared * 2^H
-        currentNumber = sharedValue.shiftLeft(h)
-
-        printNumber(
-            "Reconstructed N",
-            currentNumber
-        )
-
-        // ------------------------------------------
-        // Reverse previous normal loops
-        // ------------------------------------------
-
-        for (index in sharedIndex - 1 downTo 0) {
-
-            val loopNumber = index + 1
-            val previousH = schedule[index]
-
-            val m = ONE.shiftLeft(previousH).subtract(ONE)
-
-            val r = data.remainders[index]
-
-            println("\n========== REVERSE LOOP $loopNumber ==========")
-
-            printNumber("Q", currentNumber)
-
-            printNumber("M", m, previousH)
-
-            printNumber("R", r, previousH)
-
-            // N = Q * M + R
-            currentNumber = currentNumber
-            .multiply(m)
-            .add(r)
-
-            printNumber(
-                "Reconstructed N",
-                currentNumber
-            )
-        }
-
+    if (data.terminalQ == BIG_ZERO) {
+        println("Terminal code: 0 (Shared)")
     } else {
-
-        // ------------------------------------------
-        // NORMAL DECODER
-        // ------------------------------------------
-
-        println("End Type : NORMAL")
-
-        currentNumber = data.terminalQ ?: ZERO
-
-        printNumber("Terminal Q", currentNumber)
-
-        for (index in data.remainders.indices.reversed()) {
-
-            val loopNumber = index + 1
-            val h = schedule[index]
-
-            val m = ONE.shiftLeft(h).subtract(ONE)
-
-            val r = data.remainders[index]
-
-            println("\n========== REVERSE LOOP $loopNumber ==========")
-
-            printNumber("Q", currentNumber)
-
-            printNumber("M", m, h)
-
-            printNumber("R", r, h)
-
-            currentNumber = currentNumber
-            .multiply(m)
-            .add(r)
-
-            printNumber(
-                "Reconstructed N",
-                currentNumber
-            )
-        }
+        println("Terminal code: ${data.terminalQ} (Normal, Q=${data.terminalQ.subtract(BIG_ONE)})")
     }
-
-    // ==================================================
-    // RESTORE ORIGINAL BYTES
-    // ==================================================
-
-    println("\n========== RESTORE BYTES ==========")
-
-    val activeByteCount =
-    data.originalByteCount - data.leadingZeroCount
-
-    require(currentNumber.bitLength() <= activeByteCount * 8) {
-        "Decoded number exceeds original byte size."
-    }
-
-    val positiveBytes =
-    MutableList(data.originalByteCount) { 0 }
-
-    for (index in 0 until activeByteCount) {
-
-        val shift = (activeByteCount - 1 - index) * 8
-
-        val value = currentNumber
-        .shiftRight(shift)
-        .and(BYTE_MASK)
-        .toInt()
-
-        positiveBytes[data.leadingZeroCount + index] = value
-    }
-
-    val originalBytes = ByteArray(data.originalByteCount) { index ->
-
-        (positiveBytes[index] - 128).toByte()
-    }
-
-    println("Positive Bytes : $positiveBytes")
-
-    println("Original Bytes : ${originalBytes.toList()}")
-
-    return originalBytes
+    println("Terminal code width: ${terminalQBitWidth(data.bitWidth, originalLength)} bits")
+    println("Encoded payload bits: ${encodedPayloadBits(data, originalLength)}")
 }
 
 // ==================================================
-// TEST
+// TESTS
 // ==================================================
 
-fun runTest(input: ByteArray) {
+private fun runTest(input: ByteArray, bitWidth: Int) {
+    val originalLength = input.size
+    println("\n========================================")
+    println("Input length: $originalLength bytes")
+    println("Bit width: $bitWidth")
+    println("Original input: ${input.map { it.toInt() }}")
 
-    println("\n\n########################################")
-    println("              COMPRESSION TEST")
-    println("########################################")
+    val encoded = prepareForEncode(input, bitWidth, originalLength)
+    printEncodedData(encoded, originalLength)
 
-    println("Input : ${input.toList()}")
+    val decoded = prepareForDecode(encoded, originalLength)
+    check(input.contentEquals(decoded)) {
+        "Round-trip test failed."
+    }
 
-    val encoded = encode(input)
-
-    printEncodedFormat(encoded)
-
-    val decoded = decode(encoded)
-
-    println("\n========== TEST RESULT ==========")
-
-    println("Original : ${input.toList()}")
-
-    println("Decoded  : ${decoded.toList()}")
-
-    println("Match    : ${input.contentEquals(decoded)}")
-
-    val originalBits = input.size * 8
-
-    val encodedBits = calculatePayloadBits(encoded)
-
-    println("\nOriginal Bits : $originalBits")
-
-    println("Encoded Bits  : $encodedBits")
-
-    println("Difference    : ${originalBits - encodedBits}")
+    println("Decoded input: ${decoded.map { it.toInt() }}")
+    println("Round-trip result: PASS")
 }
-
-// ==================================================
-// MAIN
-// ==================================================
 
 fun main() {
+    // Exercise the agreed 8-bit H schedules for the requested array lengths.
+    for (length in listOf(2, 4, 8, 16, 32, 62)) {
+        val input = ByteArray(length) { index -> (index % 128).toByte() }
+        runTest(input, bitWidth = 8)
+    }
 
-    // Test 1: Shared at Loop 2
-    val test8 = byteArrayOf(
-        0, 1, 127, 127,
-        127, 64, 127, 120
+    // The maximum 8-bit input exercises the terminalQ upper bound at length 62.
+    runTest(ByteArray(62) { 127 }, bitWidth = 8)
+
+    // A 4-bit example: preparation maps these bytes to values from 0 to 15.
+    runTest(
+        byteArrayOf((-128).toByte(), (-127).toByte(), (-120).toByte(), (-113).toByte()),
+        bitWidth = 4
     )
-
-    // Test 2: 16 Byte input
-    val test16 = byteArrayOf(
-        127, 127, 127, 127,
-        127, 127, 127, 127,
-        127, 127, 127, 127,
-        127, 127, 127, 127
-    )
-
-    runTest(test8)
-
-    // runTest(test16)
 }
