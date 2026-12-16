@@ -271,12 +271,18 @@ private fun printEncodedData(data: EncodedData, originalLength: Int) {
     println("Encoded data:")
 
     data.remainders.forEachIndexed { index, remainder ->
+        val h = schedule[index]
+        val modulus = BIG_ONE.shiftLeft(h).subtract(BIG_ONE)
         val label = if (data.terminalQ == BIG_ZERO && index == data.remainders.lastIndex) {
             "Shared/R${index + 1}"
         } else {
             "R${index + 1}"
         }
-        println("$label: ${toBinary(remainder, schedule[index])} (${schedule[index]} bits)")
+        println("Loop ${index + 1}:")
+        println("H: $h bits")
+        println("M = 2^$h - 1: $modulus")
+        println("M binary: ${toBinary(modulus, h)}")
+        println("$label: ${toBinary(remainder, h)} ($h bits)")
     }
 
     if (data.terminalQ == BIG_ZERO) {
