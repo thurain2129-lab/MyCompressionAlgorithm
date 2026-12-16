@@ -69,7 +69,7 @@ fun terminalQBitWidth(bitWidth: Int, originalLength: Int): Int {
 // PREPARE AND ENCODE
 // ==================================================
 
-/** Adds 128 to signed Kotlin bytes, then passes the prepared values to encode. */
+/** Interprets Kotlin bytes as unsigned values and passes them to encode. */
 fun prepareForEncode(
     input: ByteArray,
     bitWidth: Int,
@@ -85,9 +85,9 @@ fun prepareForEncode(
 
     val maximumValue = (1 shl bitWidth) - 1
     val preparedInput = ByteArray(input.size) { index ->
-        val preparedValue = input[index].toInt() + 128
+        val preparedValue = input[index].toInt() and 0xFF
         require(preparedValue in 0..maximumValue) {
-            "Prepared value at index $index exceeds bitWidth=$bitWidth."
+            "Unsigned byte at index $index exceeds bitWidth=$bitWidth."
         }
         preparedValue.toByte()
     }
@@ -130,14 +130,34 @@ fun encode(
             .or(BigInteger.valueOf(value.toLong()))
     }
 
+    println("\n========== ENCODE TRACE ==========")
+    println("H schedule: $schedule")
+    printTraceValue("Initial N", currentNumber)
+
     val remainders = mutableListOf<BigInteger>()
 
-    for (h in schedule) {
+    for ((index, h) in schedule.withIndex()) {
+        println("\n---------- LOOP ${index + 1} ----------")
+        printTraceValue("Input N", currentNumber)
+        println("H: $h bits")
+
         val divisor = BIG_ONE.shiftLeft(h).subtract(BIG_ONE)
+        printTraceValue("M = 2^$h - 1", divisor, h)
+
         val (quotient, remainder) = currentNumber.divideAndRemainder(divisor)
+        printTraceValue("Q", quotient)
+        printTraceValue("R", remainder, h)
+
+        val reconstructed = quotient.multiply(divisor).add(remainder)
+        printTraceValue("Q * M + R", reconstructed)
+        check(reconstructed == currentNumber) {
+            "Division identity failed at loop ${index + 1}."
+        }
 
         if (quotient == remainder) {
             // The final stored remainder carries the Shared value.
+            println("Termination: Shared (Q equals R).")
+            printTraceValue("Terminal code (Shared)", BIG_ZERO, terminalQBitWidth(bitWidth, originalLength))
             remainders.add(quotient)
             return EncodedData(
                 bitWidth = bitWidth,
@@ -146,11 +166,15 @@ fun encode(
             )
         }
 
+        println("Store R${index + 1}; pass Q to the next loop as N.")
         remainders.add(remainder)
         currentNumber = quotient
     }
 
     // Store Normal Q as Q + 1; zero is reserved for Shared.
+    println("\nTermination: Normal.")
+    printTraceValue("Final Q", currentNumber)
+    printTraceValue("Terminal code (Q + 1)", currentNumber.add(BIG_ONE), terminalQBitWidth(bitWidth, originalLength))
     return EncodedData(
         bitWidth = bitWidth,
         remainders = remainders,
@@ -239,12 +263,9 @@ fun decode(data: EncodedData, originalLength: Int): ByteArray {
     return ByteArray(originalLength) { index -> preparedValues[index].toByte() }
 }
 
-/** Decodes the data and reverses preparation by subtracting 128 per byte. */
+/** Decodes the data and returns the original byte patterns. */
 fun prepareForDecode(input: EncodedData, originalLength: Int): ByteArray {
-    val preparedBytes = decode(input, originalLength)
-    return ByteArray(preparedBytes.size) { index ->
-        ((preparedBytes[index].toInt() and 0xFF) - 128).toByte()
-    }
+    return decode(input, originalLength)
 }
 
 // ==================================================
@@ -258,6 +279,11 @@ private fun toBinary(value: BigInteger, width: Int = 0): String {
     } else {
         binary
     }
+}
+
+private fun printTraceValue(label: String, value: BigInteger, width: Int = 0) {
+    println("$label (decimal): $value")
+    println("$label (binary): ${toBinary(value, width)}")
 }
 
 private fun encodedPayloadBits(data: EncodedData, originalLength: Int): Long {
@@ -325,11 +351,11 @@ fun main() {
     }
 
     // The maximum 8-bit input exercises the terminalQ upper bound at length 62.
-    runTest(ByteArray(62) { 127 }, bitWidth = 8)
+    runTest(ByteArray(62) { 0xFF.toByte() }, bitWidth = 8)
 
-    // A 4-bit example: preparation maps these bytes to values from 0 to 15.
+    // A 4-bit example containing values from 0 to 15.
     runTest(
-        byteArrayOf((-128).toByte(), (-127).toByte(), (-120).toByte(), (-113).toByte()),
+        byteArrayOf(0, 1, 8, 15),
         bitWidth = 4
     )
 }
