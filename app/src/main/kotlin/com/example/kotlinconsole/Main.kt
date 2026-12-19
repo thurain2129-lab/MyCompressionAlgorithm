@@ -65,7 +65,11 @@ fun createHSchedule(bitWidth: Int, originalLength: Int): List<Int> {
 // PREPARE AND ENCODE
 // ==================================================
 
-/** Interprets Kotlin bytes as unsigned values and passes them to encode. */
+/**
+ * Accepts Kotlin's signed Byte values. For bitWidth=8, every Byte value from
+ * -128 through 127 is valid; its original 8-bit pattern is preserved.
+ * Narrower widths accept unsigned field values from 0 through 2^bitWidth - 1.
+ */
 fun prepareForEncode(
     input: ByteArray,
     bitWidth: Int,
@@ -82,7 +86,7 @@ fun prepareForEncode(
     val maximumValue = (1 shl bitWidth) - 1
     val preparedInput = ByteArray(input.size) { index ->
         val unsignedValue = input[index].toInt() and 0xFF
-        require(unsignedValue <= maximumValue) {
+        require(bitWidth == 8 || unsignedValue <= maximumValue) {
             "Unsigned byte at index $index exceeds bitWidth=$bitWidth."
         }
         unsignedValue.toByte()
@@ -92,7 +96,7 @@ fun prepareForEncode(
 }
 
 /**
- * Encodes prepared unsigned byte values.
+ * Encodes prepared byte bit patterns.
  * Each loop divides N by M = 2^H, stores Q, and carries R to the next loop.
  * If Q == R, R is shared with Q and the encoding stops without a terminal R.
  */
@@ -109,7 +113,7 @@ fun encode(
     val maximumValue = (1 shl bitWidth) - 1
     val unsignedValues = preparedInput.mapIndexed { index, byte ->
         val value = byte.toInt() and 0xFF
-        require(value <= maximumValue) {
+        require(bitWidth == 8 || value <= maximumValue) {
             "Prepared value at index $index exceeds bitWidth=$bitWidth."
         }
         value
@@ -325,7 +329,7 @@ private fun runTest(input: ByteArray, bitWidth: Int) {
     println("\n========================================")
     println("Input length: $originalLength bytes")
     println("Bit width: $bitWidth")
-    println("Original input: ${input.map { it.toInt() and 0xFF }}")
+    println("Original input (signed Byte): ${input.map { it.toInt() }}")
 
     val encoded = prepareForEncode(input, bitWidth, originalLength)
     printEncodedData(encoded, originalLength)
@@ -335,7 +339,7 @@ private fun runTest(input: ByteArray, bitWidth: Int) {
         "Round-trip test failed for ${input.contentToString()}."
     }
 
-    println("Decoded input: ${decoded.map { it.toInt() and 0xFF }}")
+    println("Decoded input (signed Byte): ${decoded.map { it.toInt() }}")
     println("Round-trip result: PASS")
 }
 
@@ -346,6 +350,7 @@ private fun runRoundTripTestSuite() {
     }
 
     runTest(ByteArray(62) { 0xFF.toByte() }, bitWidth = 8)
+    runTest(byteArrayOf(-128, -1, 0, 127), bitWidth = 8)
     runTest(byteArrayOf(0, 1, 8, 15), bitWidth = 4)
     runTest(ByteArray(8), bitWidth = 8)
     runTest(byteArrayOf(0, 1), bitWidth = 8)
