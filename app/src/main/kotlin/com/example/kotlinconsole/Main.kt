@@ -297,6 +297,31 @@ private fun encodedPayloadBits(data: EncodedData, originalLength: Int): Long {
     return quotientBits + terminalBits
 }
 
+private fun printFinalQRSummary(data: EncodedData, originalLength: Int) {
+    val schedule = createHSchedule(data.bitWidth, originalLength)
+    val decimalArray = data.quotients.joinToString(", ")
+    val binaryArray = data.quotients.mapIndexed { index, quotient ->
+        toBinary(quotient, schedule[index])
+    }.joinToString(", ")
+
+    println("\n========== FINAL Q/R SUMMARY ==========")
+    println("Q Array (decimal): [$decimalArray]")
+    println("Q Array (binary, field-width padded): [$binaryArray]")
+    println("Q field widths (bits): ${data.quotients.indices.map { schedule[it] }}")
+
+    if (data.terminalRemainder == null) {
+        val lastIndex = data.quotients.lastIndex
+        val sharedR = data.quotients.last()
+        val width = schedule[lastIndex]
+        println("R (decimal): $sharedR (Shared; inferred from Q${lastIndex + 1})")
+        println("R (binary): ${toBinary(sharedR, width)} ($width bits; Shared)")
+    } else {
+        val width = schedule.last()
+        println("R (decimal): ${data.terminalRemainder}")
+        println("R (binary): ${toBinary(data.terminalRemainder, width)} ($width bits)")
+    }
+}
+
 private fun printEncodedData(data: EncodedData, originalLength: Int) {
     val schedule = createHSchedule(data.bitWidth, originalLength)
     println("Encoded data:")
@@ -318,6 +343,7 @@ private fun printEncodedData(data: EncodedData, originalLength: Int) {
         println("Terminal R: ${toBinary(data.terminalRemainder, width)} ($width bits)")
     }
     println("Encoded payload bits: ${encodedPayloadBits(data, originalLength)}")
+    printFinalQRSummary(data, originalLength)
 }
 
 // ==================================================
